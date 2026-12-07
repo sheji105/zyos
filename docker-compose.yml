@@ -1,0 +1,78 @@
+# version: "3.9"
+# 公众号：智能星云，欢迎在此进行交流！
+x-jetson-runtime: &jetson-runtime
+  deploy:
+    resources:
+      reservations:
+        devices:
+          - driver: nvidia
+            count: all
+            capabilities: [gpu, utility, compute, video]
+  environment:
+    - NVIDIA_VISIBLE_DEVICES=all
+    - NVIDIA_DRIVER_CAPABILITIES=all
+
+services:
+  vla-inference:
+    image: zy-vla:v1.0
+    <<: *jetson-runtime
+    volumes:
+      - ./models/eaglevla-gguf/pi05:/models:ro
+    expose:
+      - "8080"
+    environment:
+      - PI_MODEL=pi05
+      - PI0_PERSISTENT_CUDA_GRAPH=1
+      - PI0_DECODE_UNROLL=10
+      - PI05_FP16_SHARED_CAST=1
+      - PI05_CACHE_TIME_MODULATION=1
+      - GGML_CUDA_LT_AUTOTUNE=1
+      - GGML_CUDA_F16_F32_OUT=1
+    command: >
+      -m /models/pi_llm.gguf
+      --mmproj /models/mmproj-model-f16.gguf
+      -ngl 99
+      --chat-template vicuna
+      --host 0.0.0.0 --port 8080
+      -np 1 -c 4096 -t 8 -tb 8
+    restart: unless-stopped
+
+  portal:
+    image: zy-portal:v1.0
+    ports:
+      - "80:80"
+    environment:
+      - BRAND_NAME=${BRAND_NAME:-柘意智能科技}
+    depends_on:
+      vla-inference:
+        condition: service_started
+    restart: unless-stopped
+
+  ros2-bridge:
+    build: ./ros2-bridge
+    image: zy-ros2-bridge:v1.0
+    <<: *jetson-runtime
+    network_mode: host
+    depends_on:
+      vla-inference:
+        condition: service_started
+    environment:
+      - ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-42}
+      - RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+      - VLA_HOST=localhost
+      - VLA_PORT=8080
+    restart: unless-stopped
+  
+  manage-gate:
+    image: zy-manage:v1.0
+    ports:
+      - "8080:8080"
+    environment:
+      - ADMIN_TOKEN=${ADMIN_TOKEN}
+    volumes:
+      - ./manage-data:/app/data
+    mac_address: "02:42:ac:11:00:02"
+    depends_on:
+      vla-inference:
+        condition: service_started
+    restart: unless-stopped
