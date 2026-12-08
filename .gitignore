@@ -1,7 +1,4 @@
 *.log
 *.tar.*
 *~
-models
-assets
-images
 manage-data/license.db
