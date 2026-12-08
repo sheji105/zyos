@@ -70,7 +70,7 @@
     --local-dir ./models/eaglevla-gguf
 ## 下载镜像包
     百度网盘中下载 images/ 离线镜像包。
-    链接: https://pan.baidu.com/s/1rdWc1Txg-bk2jI1ON7wLEA?pwd=zhey
+    链接: https://pan.baidu.com/s/1J3vofs_zKsf5b6BbwUr-jw?pwd=zhey
 ##  执行一键安装
     chmod +x install.sh
     ./install.sh
