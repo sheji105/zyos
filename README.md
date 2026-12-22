@@ -212,6 +212,103 @@
 
     如需进一步的技术支持，请联系供应商。
 
+# 已安装的主要软件
+| 软件/组件名称 | 版本 | 核心用途 |
+|---|---|---|
+| NVIDIA JetPack | 6.2.1 | 边缘盒子的操作系统基座，提供 CUDA 和 TensorRT 加速能力。 |
+| Docker & NVIDIA Toolkit | Latest | 运行环境容器化，保证算法服务不污染宿主机，即插即用。 |
+| EagleVLA-Edge | 编译版 | 系统的“大脑”，高效加载并运行 VLA 大模型，速度极快。 |
+| π0.5 GGUF 权重 | F16 | 预训练的具身智能模型，根据指令和图像生成机械臂动作轨迹。 |
+| YOLO11 + TensorRT | v11n / 10.x | 系统的“眼睛”，负责在画面中快速框选并定位包裹（生成 engine 引擎文件）。 |
+| Nginx | Alpine 版 | 网页门户，负责展示业务状态。 |
+| ROS 2 Humble | Humble | 机器人通信中间件，负责将大模型的动作翻译成机械臂听得懂的轨迹。 |
+| ros-humble-ros2-control | Humble | 硬件控制框架 |
+| ros-humble-message-filters | Humble | 时间戳对齐（多模态融合） |
+| ros-humble-tf2-ros | Humble | 坐标变换 |
+| ros-humble-vision-msgs | Humble | 视觉目标检测消息定义 |
+| rclpy / rclcpp | ROS 2<br>Humble 自带 | ROS 2 的 Python 和 C++ 客户端库。研发工程师用其编写桥接节点，接收图像和状态，调用 VLA 并发布动作。 |
+| OpenCV | 4.5（随 cv_bridge 引入） | 计算机视觉基础库。用于图像缩放、颜色空间转换，以及将 ROS 2 的 sensor_msgs/Image 转为模型需要的矩阵格式。 |
+| cv_bridge / image_transport | ROS 2 Humble 自带 | ROS 2 图像传输桥接包。负责相机图像消息与 OpenCV 图像格式的互相转换。 |
+| geometry_msgs / trajectory_msgs | ROS 2 Humble 自带 | 消息定义包。用于将 VLA 输出的动作数组封装为机械臂可理解的 JointTrajectory 指令。 |
+| Fast DDS / Cyclone DDS | ROS 2 Humble 默认 | 底层实时通信协议。负责 ROS 2 节点间的高频数据分发与发现。 |
+| CMake | 3.22 | 跨平台构建工具。用于编译 C++ 推理引擎（如 EagleVLA-Edge、llama.cpp）和 ROS 2 工作空间。 |
+| GCC / G++ | 11.4 | C++ 编译器。用于将 C++ 源码编译为可在 Jetson 上执行的二进制文件。 |
+| colcon | 随 python3-colcon-common-extensions 安装 | ROS 2 专属构建工具。用于编译自定义的桥接节点包。 |
+| strip | 系统自带 | 用于剥离编译产物的符号表，进一步减小镜像体积 |
+| trtexec | 系统自带 | TensorRT 自带的引擎性能压测工具 |
+| htop / jtop | 系统自带 | 宿主机资源排查工具 |
+
+# 🛠️ 研发工程师二次开发指南
+    本案例采用高内聚低耦合的容器架构，研发人员可按需修改：
+## 💡 场景一：更换机械臂或修改控制逻辑（最高频）
+    目标：将系统从默认的 7 轴机械臂，适配到 UR、节卡、越疆等特定品牌的机械臂，或修改动作平滑度。
+    修改点：ros2-bridge/src/pi05_bridge/pi05_bridge/bridge_node.py
+    核心逻辑与接口：
+    1.解析 VLA 输出：bridge_node.py 中接收 VLA 返回的 (50, 32) 动作块，并截取前 7 维。
+    2.反归一化：使用训练集的 q01/q99 将归一化动作转为物理角度。
+    3.发布轨迹：将动作封装为 trajectory_msgs/JointTrajectory 并发布到 /joint_trajectory。
+    开发步骤：
+    修改发布频率：在 bridge_node.py 的 JointTrajectoryPoint 中调整 time_from_start，匹配目标机械臂的控制周期（如 100Hz）。
+    适配厂商协议：如果目标机械臂不支持 ROS 2 原生 ros2_control，可以在 bridge_node.py 中引入厂商的 Python SDK（如 urx、jaka_sdk），将动作直接转换为 TCP/IP 报文发出，替代 self.pub.publish(traj)。
+    重新编译：
+    docker compose build ros2-bridge
+    docker compose up -d --no-deps ros2-bridge
+    联调验证：使用 rviz2 订阅 /joint_trajectory，观察虚拟模型的运动轨迹是否符合预期。
+## 👁️ 场景二：替换视觉检测模型或优化 YOLO
+    目标：将 YOLO11n 换成 YOLO11s/m，或接入工业级深度相机，或替换为自定义训练的检测模型。
+    修改点：scripts/export_yolo_dla.py 和 docker-compose.yml
+    开发步骤：
+    更换模型：在 export_yolo_dla.py 中修改 MODEL_NAME 和 ENGINE_PATH。
+    ENGINE_PATH = Path("/engines/yolo11s.engine")
+    MODEL_NAME = "yolo11s.pt"
+    1.调整导出参数：如果换用更高精度的模型，需注意显存占用。可以调整 workspace 大小，或改回 device="0" 确保纯 GPU 运行。
+    清除旧引擎并重导：
+    rm ./engines/*.enginedocker 
+    compose up -d --no-deps vision-detect
+    2.接入深度信息：在 bridge_node.py 的 detection_callback 中，除了订阅 Detection2DArray，还需订阅相机的 Image 或 PointCloud2 话题，结合相机内参矩阵，将 2D 检测框反投影为 3D 坐标。
+## 🧠 场景三：升级 VLA 模型或调整推理参数
+    目标：引入微调后的 π0.5 GGUF 权重，或调整推理时的上下文长度、温度参数等。
+    修改点：docker-compose.yml 中的 vla-inference 服务。
+    开发步骤：
+    1.放置新模型：将新的 pi_llm.gguf 和 mmproj-model-f16.gguf 放入 ./models/eaglevla-gguf/pi05/。
+    2.调整推理参数：
+    command: >
+    /opt/EagleVLA-Edge/build/bin/llama-server
+    -m /models/pi_llm.gguf
+    --mmproj /models/mmproj-model-f16.gguf
+    -ngl 99 --chat-template vicuna
+    --host 0.0.0.0 --port 8080
+    -np 1 -c 2048 -t 8 -tb 8   # 调整 -c 控制上下文内存占用
+    3.修改 Prompt 模板：如果新的微调模型使用了不同的 chat-template（如 llama3），需同步在 command 中修改 --chat-template 参数。
+    4.热更新验证：重启容器后，通过 curl 发送一次推理请求，确认返回的动作维度是否与新的模型匹配。
+## 📊 场景四：增加新的传感器或业务节点
+    目标：在分拣线上增加条码扫描器、称重传感器，或增加一段业务逻辑（如抓取失败重试）。
+    开发步骤：
+    1.创建新节点：在 ros2-bridge/src/ 下新建 ROS 2 包（如 pi05_sensors），编写自定义节点。例如，订阅扫码枪的串口数据，并发布为 /barcode_data 话题。
+    2.集成到编排：在 docker-compose.yml 中新增服务，或将该节点合并到 ros2-bridge 容器中（如果逻辑较轻量）。
+    3.更新 bridge_node.py：让主桥接节点订阅新话题，结合扫码结果调整 VLA 的 Prompt（如：“抓取二维码为 A123 的包裹”），实现业务闭环。
+## 💡 二次开发的安全边界（重要）
+    作为研发工程师，在修改代码时必须遵守边界：
+    1.不要在 vla-inference 容器内安装新软件：容器是只读的固化环境。所有的 Python 依赖或新软件，必须写进 Dockerfile 或 requirements.txt，然后重新 docker compose build。直接 docker exec 进去 pip install，一旦容器重启就会丢失。
+## ❓ 常见问题 (FAQ)
+    Q1：网页打开显示“No Data”或“服务异常”？
+    原因：VLA 模型较大，首次启动加载需 1-2 分钟；或者网关未授权拦截了请求。
+    解决：执行 docker compose logs vla-inference 确认是否出现 listening on http；并使用 ./status.sh 检查授权状态。
+    Q2：请求推理时报错 403 Unauthorized？
+    原因：当前设备未激活授权。
+    解决：获取硬件指纹，使用内部私钥生成授权码。
+    Q3：设备运行一段时间后，提示内存不足或服务被杀（OOM）？
+    原因：VLA 引擎占用过高，或宿主机未释放缓存。
+    解决：检查 docker-compose.yml 中 vla-inference 的 -c 4096 参数是否被改大；执行 free -h 确认 16GB swap 虚拟内存是否正常挂载。
+    Q4：授权码换一台机器能通用吗？
+    原因：不能。
+    解决：换了主板或算力板，必须重新获取 HW_ID 并重新签发授权码。
+    Q5：如何彻底重启并清空所有环境重新安装？
+    解决：在项目目录执行：
+    docker compose down -v
+    rm -rf manage-data/*
+    ./install.sh
+
 # 🚀 方案设计
 ![封面](docs/pic/0.png)
 ![1](docs/pic/1.png)
